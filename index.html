@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>ESP32 手機遙控貓砂機 - 雙端優化模擬器</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
+      background: #121212;
+      color: #fff;
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    /* 主容器 */
+    #app-container {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 10px;
+      gap: 12px;
+    }
+
+    /* 💻 電腦版 layout (螢幕寬度 >= 900px 時) */
+    @media (min-width: 900px) {
+      #app-container {
+        flex-direction: row;
+        height: 100vh;
+        padding: 15px;
+        align-items: stretch;
+      }
+      #phone-panel { 
+        width: 280px; 
+        flex: 0 0 280px; 
+        padding: 10px 12px; 
+        align-self: flex-start;
+      }
+      #view-card { flex: 2; height: 100%; } 
+      #code-card { flex: 1.5; height: 100%; }
+    }
+
+    /* 通用卡片樣式 */
+    .card {
+      background: #1e1e1e;
+      border: 1px solid #333;
+      border-radius: 12px;
+      padding: 15px;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+    }
+
+    /* 1. 虛擬手機遙控面板 */
+    #phone-panel {
+      background: #252526;
+      border: 2px solid #007acc;
+    }
+    .panel-title { font-size: 15px; font-weight: bold; color: #4ec9b0; margin-bottom: 8px; display: flex; align-items: center; justify-content: space-between; }
+    .net-select { width: 100%; padding: 6px 8px; font-size: 13px; background: #333; color: #fff; border: 1px solid #555; border-radius: 6px; margin-bottom: 10px; }
+    .btn-scoop {
+      width: 100%;
+      padding: 12px;
+      font-size: 16px;
+      font-weight: bold;
+      background: #28a745;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      box-shadow: 0 4px 10px rgba(40,167,69,0.3);
+      touch-action: manipulation;
+    }
+    .btn-scoop:active { transform: scale(0.97); }
+    .btn-scoop:disabled { background: #555; box-shadow: none; cursor: not-allowed; }
+
+    /* 2. 3D 視覺視窗 */
+    #view-card {
+      position: relative;
+      padding: 0;
+      overflow: hidden;
+      min-height: 260px;
+    }
+    #view-container { width: 100%; height: 100%; min-height: 260px; }
+    #overlay-info {
+      position: absolute;
+      top: 10px; left: 10px;
+      background: rgba(0,0,0,0.85);
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 11px;
+      pointer-events: none;
+      border: 1px solid #444;
+      z-index: 10;
+    }
+    .val { color: #00ffcc; font-weight: bold; }
+
+    /* 3. 代碼編輯器與 Serial Monitor */
+    #code-card { display: flex; flex-direction: column; gap: 8px; }
+    textarea {
+      width: 100%;
+      flex: 1;
+      min-height: 160px;
+      background: #181818;
+      color: #d4d4d4;
+      font-family: 'Courier New', monospace;
+      font-size: 13px;
+      padding: 10px;
+      border: 1px solid #444;
+      border-radius: 6px;
+      resize: none;
+      line-height: 1.4;
+    }
+    .btn-apply {
+      padding: 12px;
+      background: #0e639c;
+      color: white;
+      border: none;
+      border-radius: 6px;
+      font-size: 14px;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    #serial-monitor {
+      height: 110px;
+      background: #000;
+      color: #00ff00;
+      padding: 8px;
+      font-size: 11px;
+      font-family: monospace;
+      border-radius: 6px;
+      overflow-y: auto;
+      border: 1px solid #333;
+    }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+  <div id="app-container">
+
+    <!-- 1. 手機 App 遠端控制區 -->
+    <div id="phone-panel" class="card">
+      <div class="panel-title">
+        <span>📱 遠端遙控介面</span>
+        <span style="font-size:11px;color:#aaa;">Blynk Cloud</span>
+      </div>
+      <select id="networkSelect" class="net-select" onchange="onNetworkChange()">
+        <option value="5G_CLOUD">🌐 外出 5G 流動數據 (雲端控制)</option>
+        <option value="LAN_WIFI">🏠 家裡 Wi-Fi 局域網絡 (直連 IP)</option>
+      </select>
+      <button id="scoopBtn" class="btn-scoop" onclick="pressScoopButton()">🚀 按下一鍵鏟屎</button>
+    </div>
+
+    <!-- 2. Three.js 3D 機器運作檢視區 -->
+    <div id="view-card" class="card">
+      <div id="overlay-info">
+        <div>傳輸: <span id="routeText" class="val">5G -> Blynk -> ESP32</span></div>
+        <div>狀態: <span id="espStatus" class="val">待命 (Idle)</span></div>
+        <div>進度: <span id="progressVal" class="val">0 %</span></div>
+      </div>
+      <div id="view-container"></div>
+    </div>
+
+    <!-- 3. ESP32 代碼編輯區 -->
+    <div id="code-card" class="card">
+      <div class="panel-title">
+        <span>💻 ESP32 C++ 程式碼編輯器</span>
+      </div>
+      <textarea id="codeEditor" spellcheck="false">// 可直接修改以下參數，觀察 3D 機械變化：
+
+// 1. 馬達推進速度 (數值越大越快)
+float motorSpeed = 0.012; 
+
+// 2. 集便盒停頓時間 (毫秒)
+int dumpDelay = 1500; 
+
+// 3. 鏟砂完是否自動復位？
+bool autoReturn = true;
+
+void runScoopProcess() {
+  digitalWrite(DIR_PIN, HIGH);
+  while(!readLimitFront()) { stepMotor(motorSpeed); }
+  
+  delay(dumpDelay);
+  
+  if (autoReturn) {
+    digitalWrite(DIR_PIN, LOW);
+    while(!readLimitBack()) { stepMotor(motorSpeed); }
+  }
+}</textarea>
+      <button class="btn-apply" onclick="applyCodeChanges()">⚡ 套用並重新發送代碼至 ESP32</button>
+      
+      <div style="font-size: 11px; color: #aaa; margin-top: 2px;">📟 Serial Monitor 日誌：</div>
+      <div id="serial-monitor">[系統] 雙端響應式模擬器已加載...</div>
+    </div>
+
+  </div>
+
+  <script>
+    
+    // --- Three.js 初始化 ---
+    const container = document.getElementById('view-container');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x181818);
+
+    const camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.1, 1000);
+
+    // 🎯 核心修正：優化手機端的鏡頭距離與 3D 比例
+    function updateCameraPosition() {
+      const aspect = container.clientWidth / container.clientHeight;
+      const isMobile = window.innerWidth < 900;
+
+      if (isMobile) {
+        // 📱 手機模式：將鏡頭拉遠 (Y=11, Z=11)，縮小 3D 機身，使其適中地居中顯示
+        camera.position.set(0, 11, 11);
+      } else {
+        // 💻 電腦模式：維持優化後的 45 度俯視角
+        camera.position.set(0, 9.5, 11.5);
+      }
+      camera.aspect = aspect;
+      camera.lookAt(0, 0.2, 0);
+      camera.updateProjectionMatrix();
+    }
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.appendChild(renderer.domElement);
+
+    // 燈光
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    dirLight.position.set(5, 12, 7);
+    scene.add(dirLight);
+    scene.add(new THREE.AmbientLight(0x666666));
+
+    // 3D 結構建構 (貓砂盆)
+    const mainBox = new THREE.Mesh(
+      new THREE.BoxGeometry(5.5, 1.6, 6.5),
+      new THREE.MeshLambertMaterial({ color: 0x333333 })
+    );
+    scene.add(mainBox);
+
+    // 貓砂
+    const sand = new THREE.Mesh(
+      new THREE.BoxGeometry(5.1, 0.9, 4.4),
+      new THREE.MeshLambertMaterial({ color: 0xd2b48c })
+    );
+    sand.position.set(0, 0.1, 0.7);
+    scene.add(sand);
+
+    // 集便盒
+    const trash = new THREE.Mesh(
+      new THREE.BoxGeometry(5.1, 0.9, 1.3),
+      new THREE.MeshLambertMaterial({ color: 0x111111 })
+    );
+    trash.position.set(0, 0.1, -2.2);
+    scene.add(trash);
+
+    // 機械鏟
+    const rakeGroup = new THREE.Group();
+    const rakeMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(4.9, 1.1, 0.2),
+      new THREE.MeshLambertMaterial({ color: 0x007acc })
+    );
+    rakeGroup.add(rakeMesh);
+    rakeGroup.position.set(0, 0.5, 2.5); // 原點
+    scene.add(rakeGroup);
+
+    // --- 變數與邏輯 ---
+    let parsedSpeed = 0.012;
+    let parsedDelay = 1500;
+    let parsedAutoReturn = true;
+
+    let rakeProgress = 0;
+    let isProcessing = false;
+    let currentPhase = 'idle';
+
+    function logSerial(msg) {
+      const monitor = document.getElementById('serial-monitor');
+      monitor.innerHTML += `<br>[${new Date().toLocaleTimeString()}] ${msg}`;
+      monitor.scrollTop = monitor.scrollHeight;
+    }
+
+    function applyCodeChanges() {
+      const code = document.getElementById('codeEditor').value;
+      const speedMatch = code.match(/float\s+motorSpeed\s*=\s*([\d\.]+);/);
+      if (speedMatch) parsedSpeed = parseFloat(speedMatch[1]);
+
+      const delayMatch = code.match(/int\s+dumpDelay\s*=\s*(\d+);/);
+      if (delayMatch) parsedDelay = parseInt(delayMatch[1], 10);
+
+      const returnMatch = code.match(/bool\s+autoReturn\s*=\s*(true|false);/);
+      if (returnMatch) parsedAutoReturn = (returnMatch[1] === 'true');
+
+      logSerial(`⚡ ESP32 更新: 速度=${parsedSpeed}, 停頓=${parsedDelay}ms, 歸位=${parsedAutoReturn}`);
+    }
+
+    function onNetworkChange() {
+      const net = document.getElementById('networkSelect').value;
+      document.getElementById('routeText').innerText = net === '5G_CLOUD' ? "5G -> Blynk -> ESP32" : "Wi-Fi -> 直連 IP";
+    }
+
+    function pressScoopButton() {
+      if (isProcessing) return;
+      isProcessing = true;
+      document.getElementById('scoopBtn').disabled = true;
+      document.getElementById('scoopBtn').innerText = "⚙️ 鏟砂進行中...";
+
+      logSerial("📱 手機觸發鏟屎指令...");
+      currentPhase = 'forward';
+      document.getElementById('espStatus').innerText = "馬達推進中...";
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      if (currentPhase === 'forward') {
+        rakeProgress += parsedSpeed;
+        if (rakeProgress >= 1) {
+          rakeProgress = 1;
+          currentPhase = 'dumping';
+          document.getElementById('espStatus').innerText = "到達前端倒便中...";
+          logSerial(`觸發 LIMIT_FRONT，停頓 ${parsedDelay}ms`);
+
+          setTimeout(() => {
+            if (parsedAutoReturn) {
+              currentPhase = 'returning';
+              document.getElementById('espStatus').innerText = "馬達歸位中...";
+            } else {
+              currentPhase = 'idle';
+              resetBtn("⚠️ 停留前方 (未自動復位)");
+            }
+          }, parsedDelay);
+        }
+      } else if (currentPhase === 'returning') {
+        rakeProgress -= parsedSpeed;
+        if (rakeProgress <= 0) {
+          rakeProgress = 0;
+          currentPhase = 'idle';
+          resetBtn("待命 (Idle)");
+        }
+      }
+
+      function resetBtn(statusMsg) {
+        isProcessing = false;
+        document.getElementById('espStatus').innerText = statusMsg;
+        document.getElementById('scoopBtn').disabled = false;
+        document.getElementById('scoopBtn').innerText = "🚀 按下一鍵鏟屎";
+        logSerial("LIMIT_BACK 觸發，流程完成。");
+      }
+
+      rakeGroup.position.z = 2.5 - (rakeProgress * 4.4);
+      document.getElementById('progressVal').innerText = Math.round(rakeProgress * 100) + " %";
+
+      renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', () => {
+      const width = container.clientWidth;
+      const height = container.clientHeight;
+      renderer.setSize(width, height);
+      updateCameraPosition();
+    });
+
+    updateCameraPosition();
+    applyCodeChanges();
+    animate();
+  </script>
+</body>
+</html>
